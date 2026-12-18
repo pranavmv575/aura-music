@@ -13,7 +13,11 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.pranav.auramusic.data.AppTab
+import com.pranav.auramusic.data.GroupType
+import com.pranav.auramusic.data.HomeCollection
+import com.pranav.auramusic.data.HomeDestination
 import com.pranav.auramusic.data.LocalStore
+import com.pranav.auramusic.data.MediaGroup
 import com.pranav.auramusic.data.MediaStoreScanner
 import com.pranav.auramusic.data.PlaybackOrigin
 import com.pranav.auramusic.data.Playlist
@@ -33,6 +37,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val store = LocalStore(application)
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
+    private var lastRecordedSongId: Long? = null
 
     private val _allSongs = MutableStateFlow<List<Song>>(emptyList())
     val allSongs: StateFlow<List<Song>> = _allSongs.asStateFlow()
@@ -43,14 +48,23 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _ratings = MutableStateFlow(store.getAllRatings())
     val ratings: StateFlow<Map<Long, Int>> = _ratings.asStateFlow()
 
+    private val _playCounts = MutableStateFlow(store.getPlayCounts())
+    val playCounts: StateFlow<Map<Long, Int>> = _playCounts.asStateFlow()
+
+    private val _historyIds = MutableStateFlow(store.getHistory())
+    val historyIds: StateFlow<List<Long>> = _historyIds.asStateFlow()
+
     private val _playlists = MutableStateFlow(store.getPlaylists())
     val playlists: StateFlow<List<Playlist>> = _playlists.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    private val _currentTab = MutableStateFlow(AppTab.SONGS)
+    private val _currentTab = MutableStateFlow(AppTab.HOME)
     val currentTab: StateFlow<AppTab> = _currentTab.asStateFlow()
+
+    private val _homeDestination = MutableStateFlow<HomeDestination>(HomeDestination.Root)
+    val homeDestination: StateFlow<HomeDestination> = _homeDestination.asStateFlow()
 
     private val _openPlaylistId = MutableStateFlow<String?>(null)
     val openPlaylistId: StateFlow<String?> = _openPlaylistId.asStateFlow()
@@ -77,9 +91,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val repeatMode: StateFlow<Int> = _repeatMode.asStateFlow()
 
     private val _playbackOrigin = MutableStateFlow<PlaybackOrigin?>(null)
-    val playbackOrigin: StateFlow<PlaybackOrigin?> = _playbackOrigin.asStateFlow()
-
-    // Incremented every time the player is minimized so the origin list scrolls cleanly to current song
     private val _scrollToCurrentSignal = MutableStateFlow(0)
     val scrollToCurrentSignal: StateFlow<Int> = _scrollToCurrentSignal.asStateFlow()
 
@@ -87,11 +98,36 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         id?.let { target -> songs.firstOrNull { it.id == target } }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    val ratedSongs: StateFlow<List<Pair<Song, Int>>> = combine(_allSongs, _ratings) { songs, ratingsMap ->
+    val recentlyAddedSongs: StateFlow<List<Song>> = _allSongs
+        .combine(MutableStateFlow(Unit)) { songs, _ ->
+            songs.sortedByDescending { it.dateAddedSec }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val ratedSongs: StateFlow<List<Song>> = combine(_allSongs, _ratings) { songs, ratingsMap ->
         songs.mapNotNull { song ->
             val r = ratingsMap[song.id] ?: 0
             if (r in 1..5) song to r else null
         }.sortedWith(compareByDescending<Pair<Song, Int>> { it.second }.thenBy { it.first.title.lowercase() })
+            .map { it.first }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val mostPlayedSongs: StateFlow<List<Song>> = combine(_allSongs, _playCounts) { songs, counts ->
+        songs.mapNotNull { song ->
+            val c = counts[song.id] ?: 0
+            if (c > 0) song to c else null
+        }.sortedWith(compareByDescending<Pair<Song, Int>> { it.second }.thenBy { it.first.title.lowercase() })
+            .map { it.first }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val historySongs: StateFlow<List<Song>> = combine(_allSongs, _historyIds) { songs, ids ->
+        val map = songs.associateBy { it.id }
+        ids.mapNotNull { map[it] }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recentlyPlayedSongs: StateFlow<List<Song>> = combine(_allSongs, _historyIds) { songs, ids ->
+        val map = songs.associateBy { it.id }
+        ids.distinct().mapNotNull { map[it] }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val filteredSearchSongs: StateFlow<List<Song>> = combine(_allSongs, _searchQuery) { songs, q ->
@@ -100,12 +136,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         else songs.filter {
             it.title.lowercase().contains(query) ||
                 it.artist.lowercase().contains(query) ||
-                it.album.lowercase().contains(query)
+                it.album.lowercase().contains(query) ||
+                it.genre.lowercase().contains(query)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val newId = mediaItem?.mediaId?.toLongOrNull()
+            if (newId != null && newId != lastRecordedSongId) {
+                recordPlay(newId)
+            }
             syncFromController()
         }
 
@@ -170,6 +211,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun recordPlay(songId: Long) {
+        lastRecordedSongId = songId
+        val newCounts = _playCounts.value.toMutableMap()
+        newCounts[songId] = (newCounts[songId] ?: 0) + 1
+        _playCounts.value = newCounts
+        store.savePlayCounts(newCounts)
+
+        val newHistory = (listOf(songId) + _historyIds.value).take(200)
+        _historyIds.value = newHistory
+        store.saveHistory(newHistory)
+    }
+
     fun loadLibrary() {
         if (_isLoading.value) return
         viewModelScope.launch {
@@ -181,8 +234,28 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: AppTab) {
         _currentTab.value = tab
-        if (tab != AppTab.PLAYLISTS) {
-            _openPlaylistId.value = null
+        if (tab != AppTab.PLAYLISTS) _openPlaylistId.value = null
+    }
+
+    fun setHomeDestination(destination: HomeDestination) {
+        _homeDestination.value = destination
+    }
+
+    fun navigateHomeBack(): Boolean {
+        return when (val current = _homeDestination.value) {
+            HomeDestination.Root -> false
+            is HomeDestination.CollectionSongs -> {
+                _homeDestination.value = HomeDestination.Root
+                true
+            }
+            is HomeDestination.GroupBrowser -> {
+                _homeDestination.value = HomeDestination.Root
+                true
+            }
+            is HomeDestination.GroupSongs -> {
+                _homeDestination.value = HomeDestination.GroupBrowser(current.groupType)
+                true
+            }
         }
     }
 
@@ -195,16 +268,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun expandPlayer() {
-        if (_currentSongId.value != null) {
-            _isPlayerExpanded.value = true
-        }
+        if (_currentSongId.value != null) _isPlayerExpanded.value = true
     }
 
-    /**
-     * Poweramp-style minimize: collapses the player screen straight back to the exact song list
-     * that started playback and signals that list to scroll so the current track is clearly visible
-     * with the next track underneath it.
-     */
     fun minimizePlayerToOrigin() {
         _isPlayerExpanded.value = false
         val origin = _playbackOrigin.value
@@ -218,24 +284,92 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     _currentTab.value = AppTab.PLAYLISTS
                     _openPlaylistId.value = origin.playlistId
                 }
-                PlaybackOrigin.Rated -> {
-                    _currentTab.value = AppTab.RATED
-                    _openPlaylistId.value = null
+                is PlaybackOrigin.HomeCollectionOrigin -> {
+                    _currentTab.value = AppTab.HOME
+                    _homeDestination.value = HomeDestination.CollectionSongs(origin.collection)
+                }
+                is PlaybackOrigin.HomeGroupOrigin -> {
+                    _currentTab.value = AppTab.HOME
+                    _homeDestination.value = HomeDestination.GroupSongs(origin.groupType, origin.groupKey, origin.title)
                 }
                 is PlaybackOrigin.Search -> {
                     _currentTab.value = AppTab.SEARCH
                     _searchQuery.value = origin.query
-                    _openPlaylistId.value = null
                 }
             }
         }
         _scrollToCurrentSignal.value += 1
     }
 
+    fun groupsFor(groupType: GroupType, songs: List<Song>): List<MediaGroup> {
+        return when (groupType) {
+            GroupType.FOLDERS -> songs.groupBy { it.folderPath }.map { (path, list) ->
+                MediaGroup(
+                    key = path,
+                    title = list.first().folderName,
+                    subtitle = "${list.size} songs",
+                    artUri = list.first().albumArtUri,
+                    songCount = list.size
+                )
+            }.sortedBy { it.title.lowercase() }
+
+            GroupType.ALBUMS -> songs.groupBy { it.album }.map { (album, list) ->
+                MediaGroup(
+                    key = album,
+                    title = album,
+                    subtitle = "${list.first().artist}  •  ${list.size} songs",
+                    artUri = list.first().albumArtUri,
+                    songCount = list.size
+                )
+            }.sortedBy { it.title.lowercase() }
+
+            GroupType.ARTISTS -> songs.groupBy { it.artist }.map { (artist, list) ->
+                MediaGroup(
+                    key = artist,
+                    title = artist,
+                    subtitle = "${list.size} songs",
+                    artUri = list.first().albumArtUri,
+                    songCount = list.size
+                )
+            }.sortedBy { it.title.lowercase() }
+
+            GroupType.GENRES -> songs.groupBy { it.genre }.map { (genre, list) ->
+                MediaGroup(
+                    key = genre,
+                    title = genre,
+                    subtitle = "${list.size} songs",
+                    artUri = list.first().albumArtUri,
+                    songCount = list.size
+                )
+            }.sortedBy { it.title.lowercase() }
+
+            GroupType.YEARS -> songs.groupBy { it.year }.map { (year, list) ->
+                val label = if (year > 0) year.toString() else "Unknown Year"
+                MediaGroup(
+                    key = year.toString(),
+                    title = label,
+                    subtitle = "${list.size} songs",
+                    artUri = list.first().albumArtUri,
+                    songCount = list.size
+                )
+            }.sortedByDescending { it.key.toIntOrNull() ?: 0 }
+        }
+    }
+
+    fun songsInGroup(groupType: GroupType, groupKey: String, songs: List<Song>): List<Song> {
+        return when (groupType) {
+            GroupType.FOLDERS -> songs.filter { it.folderPath == groupKey }
+            GroupType.ALBUMS -> songs.filter { it.album == groupKey }
+            GroupType.ARTISTS -> songs.filter { it.artist == groupKey }
+            GroupType.GENRES -> songs.filter { it.genre == groupKey }
+            GroupType.YEARS -> songs.filter { it.year.toString() == groupKey }
+        }
+    }
+
     fun playFromList(songs: List<Song>, startIndex: Int, origin: PlaybackOrigin, shuffle: Boolean = false) {
         val controller = mediaController ?: return
         if (songs.isEmpty()) return
-        val safeIndex = startIndex.coerceIn(0, songs.lastIndex)
+        val safeIndex = if (shuffle) (0..songs.lastIndex).random() else startIndex.coerceIn(0, songs.lastIndex)
         _playbackOrigin.value = origin
 
         val items = songs.map { song ->
@@ -254,11 +388,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         controller.shuffleModeEnabled = shuffle
-        controller.setMediaItems(items, if (shuffle) (0..songs.lastIndex).random() else safeIndex, 0L)
+        controller.setMediaItems(items, safeIndex, 0L)
         controller.prepare()
         controller.play()
-        _currentSongId.value = songs[if (shuffle) controller.currentMediaItemIndex.coerceIn(0, songs.lastIndex) else safeIndex].id
+        val playingId = songs[safeIndex].id
+        _currentSongId.value = playingId
         _isPlaying.value = true
+        recordPlay(playingId)
     }
 
     fun togglePlayPause() {
@@ -266,14 +402,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (controller.isPlaying) controller.pause() else controller.play()
     }
 
-    fun skipNext() {
-        mediaController?.seekToNextMediaItem()
-    }
-
-    fun skipPrevious() {
-        mediaController?.seekToPreviousMediaItem()
-    }
-
+    fun skipNext() { mediaController?.seekToNextMediaItem() }
+    fun skipPrevious() { mediaController?.seekToPreviousMediaItem() }
     fun seekTo(positionMs: Long) {
         mediaController?.seekTo(positionMs)
         _positionMs.value = positionMs
@@ -296,11 +426,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleRating(songId: Long, star: Int) {
         val current = _ratings.value[songId] ?: 0
         val updated = _ratings.value.toMutableMap()
-        if (current == star) {
-            updated.remove(songId)
-        } else {
-            updated[songId] = star.coerceIn(1, 5)
-        }
+        if (current == star) updated.remove(songId) else updated[songId] = star.coerceIn(1, 5)
         _ratings.value = updated
         store.saveRatings(updated)
     }
@@ -322,9 +448,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addSongToPlaylist(playlistId: String, songId: Long) {
         val newList = _playlists.value.map { pl ->
-            if (pl.id == playlistId && songId !in pl.songIds) {
-                pl.copy(songIds = pl.songIds + songId)
-            } else pl
+            if (pl.id == playlistId && songId !in pl.songIds) pl.copy(songIds = pl.songIds + songId) else pl
         }
         _playlists.value = newList
         store.savePlaylists(newList)
