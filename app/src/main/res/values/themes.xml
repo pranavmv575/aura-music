@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.AuraMusic" parent="android:Theme.Material.NoActionBar" />
+</resources>
