@@ -24,9 +24,7 @@ class LocalStore(context: Context) {
 
     fun saveRatings(ratings: Map<Long, Int>) {
         val obj = JSONObject()
-        ratings.forEach { (id, rating) ->
-            if (rating in 1..5) obj.put(id.toString(), rating)
-        }
+        ratings.forEach { (id, rating) -> if (rating in 1..5) obj.put(id.toString(), rating) }
         prefs.edit().putString(KEY_RATINGS, obj.toString()).apply()
     }
 
@@ -46,9 +44,7 @@ class LocalStore(context: Context) {
 
     fun savePlayCounts(counts: Map<Long, Int>) {
         val obj = JSONObject()
-        counts.forEach { (id, count) ->
-            if (count > 0) obj.put(id.toString(), count)
-        }
+        counts.forEach { (id, count) -> if (count > 0) obj.put(id.toString(), count) }
         prefs.edit().putString(KEY_PLAY_COUNTS, obj.toString()).apply()
     }
 
@@ -56,11 +52,7 @@ class LocalStore(context: Context) {
         val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    add(arr.getLong(i))
-                }
-            }
+            buildList { for (i in 0 until arr.length()) add(arr.getLong(i)) }
         }.getOrDefault(emptyList())
     }
 
@@ -80,11 +72,7 @@ class LocalStore(context: Context) {
                     val id = obj.optString("id", UUID.randomUUID().toString())
                     val name = obj.optString("name", "Playlist")
                     val idsArr = obj.optJSONArray("songIds") ?: JSONArray()
-                    val songIds = buildList {
-                        for (j in 0 until idsArr.length()) {
-                            add(idsArr.getLong(j))
-                        }
-                    }
+                    val songIds = buildList { for (j in 0 until idsArr.length()) add(idsArr.getLong(j)) }
                     add(Playlist(id = id, name = name, songIds = songIds))
                 }
             }

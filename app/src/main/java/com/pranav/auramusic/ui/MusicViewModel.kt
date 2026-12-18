@@ -13,9 +13,12 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.pranav.auramusic.data.AppTab
+import com.pranav.auramusic.data.AudioMetadataReader
+import com.pranav.auramusic.data.AudioTechInfo
 import com.pranav.auramusic.data.GroupType
 import com.pranav.auramusic.data.HomeCollection
 import com.pranav.auramusic.data.HomeDestination
+import com.pranav.auramusic.data.LibraryCounts
 import com.pranav.auramusic.data.LocalStore
 import com.pranav.auramusic.data.MediaGroup
 import com.pranav.auramusic.data.MediaStoreScanner
@@ -23,12 +26,14 @@ import com.pranav.auramusic.data.PlaybackOrigin
 import com.pranav.auramusic.data.Playlist
 import com.pranav.auramusic.data.Song
 import com.pranav.auramusic.playback.MusicPlaybackService
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -38,6 +43,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var lastRecordedSongId: Long? = null
+    private var sleepTimerJob: Job? = null
+    private var techInfoJob: Job? = null
 
     private val _allSongs = MutableStateFlow<List<Song>>(emptyList())
     val allSongs: StateFlow<List<Song>> = _allSongs.asStateFlow()
@@ -52,8 +59,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val playCounts: StateFlow<Map<Long, Int>> = _playCounts.asStateFlow()
 
     private val _historyIds = MutableStateFlow(store.getHistory())
-    val historyIds: StateFlow<List<Long>> = _historyIds.asStateFlow()
-
     private val _playlists = MutableStateFlow(store.getPlaylists())
     val playlists: StateFlow<List<Playlist>> = _playlists.asStateFlow()
 
@@ -75,9 +80,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentSongId = MutableStateFlow<Long?>(null)
     val currentSongId: StateFlow<Long?> = _currentSongId.asStateFlow()
 
+    private val _queuePosition = MutableStateFlow(0)
+    val queuePosition: StateFlow<Int> = _queuePosition.asStateFlow()
+
+    private val _queueSize = MutableStateFlow(0)
+    val queueSize: StateFlow<Int> = _queueSize.asStateFlow()
+
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
+    // Collected ONLY inside SeekBarSection so the whole app NEVER recomposes on progress ticks!
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
 
@@ -90,19 +102,39 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _repeatMode = MutableStateFlow(Player.REPEAT_MODE_OFF)
     val repeatMode: StateFlow<Int> = _repeatMode.asStateFlow()
 
+    private val _currentTechInfo = MutableStateFlow<AudioTechInfo?>(null)
+    val currentTechInfo: StateFlow<AudioTechInfo?> = _currentTechInfo.asStateFlow()
+
+    private val _sleepTimerRemainingSec = MutableStateFlow(0)
+    val sleepTimerRemainingSec: StateFlow<Int> = _sleepTimerRemainingSec.asStateFlow()
+
+    private val _stopAfterCurrentTrack = MutableStateFlow(false)
+    val stopAfterCurrentTrack: StateFlow<Boolean> = _stopAfterCurrentTrack.asStateFlow()
+
+    private val _visualizerEnabled = MutableStateFlow(false)
+    val visualizerEnabled: StateFlow<Boolean> = _visualizerEnabled.asStateFlow()
+
     private val _playbackOrigin = MutableStateFlow<PlaybackOrigin?>(null)
     private val _scrollToCurrentSignal = MutableStateFlow(0)
     val scrollToCurrentSignal: StateFlow<Int> = _scrollToCurrentSignal.asStateFlow()
 
     val currentSong: StateFlow<Song?> = combine(_allSongs, _currentSongId) { songs, id ->
         id?.let { target -> songs.firstOrNull { it.id == target } }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    val recentlyAddedSongs: StateFlow<List<Song>> = _allSongs
-        .combine(MutableStateFlow(Unit)) { songs, _ ->
-            songs.sortedByDescending { it.dateAddedSec }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val libraryCounts: StateFlow<LibraryCounts> = _allSongs.map { songs ->
+        LibraryCounts(
+            folders = songs.map { it.folderPath }.distinct().size,
+            albums = songs.map { it.album }.distinct().size,
+            artists = songs.map { it.artist }.distinct().size,
+            genres = songs.map { it.genre }.distinct().size,
+            years = songs.map { it.year }.distinct().size,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryCounts())
+
+    val recentlyAddedSongs: StateFlow<List<Song>> = _allSongs.map { songs ->
+        songs.sortedByDescending { it.dateAddedSec }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val ratedSongs: StateFlow<List<Song>> = combine(_allSongs, _ratings) { songs, ratingsMap ->
         songs.mapNotNull { song ->
@@ -143,33 +175,32 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (_stopAfterCurrentTrack.value && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                _stopAfterCurrentTrack.value = false
+                mediaController?.pause()
+            }
             val newId = mediaItem?.mediaId?.toLongOrNull()
             if (newId != null && newId != lastRecordedSongId) {
                 recordPlay(newId)
             }
             syncFromController()
+            refreshTechInfoForCurrentSong()
         }
 
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            _isPlaying.value = isPlaying
-        }
-
-        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
-            _shuffleEnabled.value = shuffleModeEnabled
-        }
-
-        override fun onRepeatModeChanged(repeatMode: Int) {
-            _repeatMode.value = repeatMode
-        }
-
-        override fun onPlaybackStateChanged(playbackState: Int) {
-            syncFromController()
-        }
+        override fun onIsPlayingChanged(isPlaying: Boolean) { _isPlaying.value = isPlaying }
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) { _shuffleEnabled.value = shuffleModeEnabled }
+        override fun onRepeatModeChanged(repeatMode: Int) { _repeatMode.value = repeatMode }
+        override fun onPlaybackStateChanged(playbackState: Int) { syncFromController() }
     }
 
     init {
         connectController()
         startProgressTicker()
+        viewModelScope.launch {
+            currentSong.collect { song ->
+                if (song != null) refreshTechInfoForSong(song) else _currentTechInfo.value = null
+            }
+        }
     }
 
     private fun connectController() {
@@ -190,6 +221,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private fun syncFromController() {
         val controller = mediaController ?: return
         _currentSongId.value = controller.currentMediaItem?.mediaId?.toLongOrNull()
+        _queueSize.value = controller.mediaItemCount
+        _queuePosition.value = if (controller.mediaItemCount > 0) controller.currentMediaItemIndex + 1 else 0
         _isPlaying.value = controller.isPlaying
         _durationMs.value = controller.duration.coerceAtLeast(0L)
         _positionMs.value = controller.currentPosition.coerceAtLeast(0L)
@@ -197,18 +230,66 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         _repeatMode.value = controller.repeatMode
     }
 
+    private fun refreshTechInfoForCurrentSong() {
+        currentSong.value?.let { refreshTechInfoForSong(it) }
+    }
+
+    private fun refreshTechInfoForSong(song: Song) {
+        techInfoJob?.cancel()
+        techInfoJob = viewModelScope.launch {
+            _currentTechInfo.value = AudioMetadataReader.readTechInfo(getApplication(), song)
+        }
+    }
+
+    suspend fun loadLyrics(song: Song): String? = AudioMetadataReader.loadLyricsForSong(song)
+
     private fun startProgressTicker() {
         viewModelScope.launch {
             while (true) {
-                mediaController?.let { c ->
-                    if (c.isPlaying) {
-                        _positionMs.value = c.currentPosition.coerceAtLeast(0L)
-                        _durationMs.value = c.duration.coerceAtLeast(0L)
+                if (_isPlayerExpanded.value) {
+                    mediaController?.let { c ->
+                        if (c.isPlaying) {
+                            _positionMs.value = c.currentPosition.coerceAtLeast(0L)
+                            val dur = c.duration.coerceAtLeast(0L)
+                            if (dur > 0L) _durationMs.value = dur
+                        }
                     }
                 }
-                delay(500)
+                delay(400)
             }
         }
+    }
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        sleepTimerJob?.cancel()
+        _stopAfterCurrentTrack.value = false
+        if (minutes <= 0) {
+            _sleepTimerRemainingSec.value = 0
+            return
+        }
+        _sleepTimerRemainingSec.value = minutes * 60
+        sleepTimerJob = viewModelScope.launch {
+            while (_sleepTimerRemainingSec.value > 0) {
+                delay(1000)
+                _sleepTimerRemainingSec.value = (_sleepTimerRemainingSec.value - 1).coerceAtLeast(0)
+            }
+            mediaController?.pause()
+        }
+    }
+
+    fun setStopAfterCurrentTrack(enabled: Boolean) {
+        sleepTimerJob?.cancel()
+        _sleepTimerRemainingSec.value = 0
+        _stopAfterCurrentTrack.value = enabled
+    }
+
+    fun toggleVisualizer() { _visualizerEnabled.value = !_visualizerEnabled.value }
+
+    fun openAlbumForCurrentSong() {
+        val song = currentSong.value ?: return
+        _isPlayerExpanded.value = false
+        _currentTab.value = AppTab.HOME
+        _homeDestination.value = HomeDestination.GroupSongs(GroupType.ALBUMS, song.album, song.album)
     }
 
     private fun recordPlay(songId: Long) {
@@ -237,38 +318,28 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (tab != AppTab.PLAYLISTS) _openPlaylistId.value = null
     }
 
-    fun setHomeDestination(destination: HomeDestination) {
-        _homeDestination.value = destination
-    }
+    fun setHomeDestination(destination: HomeDestination) { _homeDestination.value = destination }
 
-    fun navigateHomeBack(): Boolean {
-        return when (val current = _homeDestination.value) {
-            HomeDestination.Root -> false
-            is HomeDestination.CollectionSongs -> {
-                _homeDestination.value = HomeDestination.Root
-                true
-            }
-            is HomeDestination.GroupBrowser -> {
-                _homeDestination.value = HomeDestination.Root
-                true
-            }
-            is HomeDestination.GroupSongs -> {
-                _homeDestination.value = HomeDestination.GroupBrowser(current.groupType)
-                true
-            }
+    fun navigateHomeBack(): Boolean = when (val current = _homeDestination.value) {
+        HomeDestination.Root -> false
+        is HomeDestination.CollectionSongs, is HomeDestination.GroupBrowser -> {
+            _homeDestination.value = HomeDestination.Root
+            true
+        }
+        is HomeDestination.GroupSongs -> {
+            _homeDestination.value = HomeDestination.GroupBrowser(current.groupType)
+            true
         }
     }
 
-    fun openPlaylist(playlistId: String?) {
-        _openPlaylistId.value = playlistId
-    }
-
-    fun updateSearchQuery(query: String) {
-        _searchQuery.value = query
-    }
+    fun openPlaylist(playlistId: String?) { _openPlaylistId.value = playlistId }
+    fun updateSearchQuery(query: String) { _searchQuery.value = query }
 
     fun expandPlayer() {
-        if (_currentSongId.value != null) _isPlayerExpanded.value = true
+        if (_currentSongId.value != null) {
+            syncFromController()
+            _isPlayerExpanded.value = true
+        }
     }
 
     fun minimizePlayerToOrigin() {
@@ -301,69 +372,34 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         _scrollToCurrentSignal.value += 1
     }
 
-    fun groupsFor(groupType: GroupType, songs: List<Song>): List<MediaGroup> {
-        return when (groupType) {
-            GroupType.FOLDERS -> songs.groupBy { it.folderPath }.map { (path, list) ->
-                MediaGroup(
-                    key = path,
-                    title = list.first().folderName,
-                    subtitle = "${list.size} songs",
-                    artUri = list.first().albumArtUri,
-                    songCount = list.size
-                )
-            }.sortedBy { it.title.lowercase() }
+    fun groupsFor(groupType: GroupType, songs: List<Song>): List<MediaGroup> = when (groupType) {
+        GroupType.FOLDERS -> songs.groupBy { it.folderPath }.map { (path, list) ->
+            MediaGroup(path, list.first().folderName, "${list.size} songs", list.first().albumArtUri, list.size)
+        }.sortedBy { it.title.lowercase() }
 
-            GroupType.ALBUMS -> songs.groupBy { it.album }.map { (album, list) ->
-                MediaGroup(
-                    key = album,
-                    title = album,
-                    subtitle = "${list.first().artist}  •  ${list.size} songs",
-                    artUri = list.first().albumArtUri,
-                    songCount = list.size
-                )
-            }.sortedBy { it.title.lowercase() }
+        GroupType.ALBUMS -> songs.groupBy { it.album }.map { (album, list) ->
+            MediaGroup(album, album, "${list.first().artist}  •  ${list.size} songs", list.first().albumArtUri, list.size)
+        }.sortedBy { it.title.lowercase() }
 
-            GroupType.ARTISTS -> songs.groupBy { it.artist }.map { (artist, list) ->
-                MediaGroup(
-                    key = artist,
-                    title = artist,
-                    subtitle = "${list.size} songs",
-                    artUri = list.first().albumArtUri,
-                    songCount = list.size
-                )
-            }.sortedBy { it.title.lowercase() }
+        GroupType.ARTISTS -> songs.groupBy { it.artist }.map { (artist, list) ->
+            MediaGroup(artist, artist, "${list.size} songs", list.first().albumArtUri, list.size)
+        }.sortedBy { it.title.lowercase() }
 
-            GroupType.GENRES -> songs.groupBy { it.genre }.map { (genre, list) ->
-                MediaGroup(
-                    key = genre,
-                    title = genre,
-                    subtitle = "${list.size} songs",
-                    artUri = list.first().albumArtUri,
-                    songCount = list.size
-                )
-            }.sortedBy { it.title.lowercase() }
+        GroupType.GENRES -> songs.groupBy { it.genre }.map { (genre, list) ->
+            MediaGroup(genre, genre, "${list.size} songs", list.first().albumArtUri, list.size)
+        }.sortedBy { it.title.lowercase() }
 
-            GroupType.YEARS -> songs.groupBy { it.year }.map { (year, list) ->
-                val label = if (year > 0) year.toString() else "Unknown Year"
-                MediaGroup(
-                    key = year.toString(),
-                    title = label,
-                    subtitle = "${list.size} songs",
-                    artUri = list.first().albumArtUri,
-                    songCount = list.size
-                )
-            }.sortedByDescending { it.key.toIntOrNull() ?: 0 }
-        }
+        GroupType.YEARS -> songs.groupBy { it.year }.map { (year, list) ->
+            MediaGroup(year.toString(), if (year > 0) year.toString() else "Unknown Year", "${list.size} songs", list.first().albumArtUri, list.size)
+        }.sortedByDescending { it.key.toIntOrNull() ?: 0 }
     }
 
-    fun songsInGroup(groupType: GroupType, groupKey: String, songs: List<Song>): List<Song> {
-        return when (groupType) {
-            GroupType.FOLDERS -> songs.filter { it.folderPath == groupKey }
-            GroupType.ALBUMS -> songs.filter { it.album == groupKey }
-            GroupType.ARTISTS -> songs.filter { it.artist == groupKey }
-            GroupType.GENRES -> songs.filter { it.genre == groupKey }
-            GroupType.YEARS -> songs.filter { it.year.toString() == groupKey }
-        }
+    fun songsInGroup(groupType: GroupType, groupKey: String, songs: List<Song>): List<Song> = when (groupType) {
+        GroupType.FOLDERS -> songs.filter { it.folderPath == groupKey }
+        GroupType.ALBUMS -> songs.filter { it.album == groupKey }
+        GroupType.ARTISTS -> songs.filter { it.artist == groupKey }
+        GroupType.GENRES -> songs.filter { it.genre == groupKey }
+        GroupType.YEARS -> songs.filter { it.year.toString() == groupKey }
     }
 
     fun playFromList(songs: List<Song>, startIndex: Int, origin: PlaybackOrigin, shuffle: Boolean = false) {
@@ -393,6 +429,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         controller.play()
         val playingId = songs[safeIndex].id
         _currentSongId.value = playingId
+        _queueSize.value = songs.size
+        _queuePosition.value = safeIndex + 1
         _isPlaying.value = true
         recordPlay(playingId)
     }
@@ -463,6 +501,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        sleepTimerJob?.cancel()
+        techInfoJob?.cancel()
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         super.onCleared()

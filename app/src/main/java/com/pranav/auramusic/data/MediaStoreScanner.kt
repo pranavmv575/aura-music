@@ -52,8 +52,8 @@ object MediaStoreScanner {
                 val duration = cursor.getLong(durationCol)
                 val dateAdded = if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) else 0L
                 val year = if (yearCol >= 0) cursor.getInt(yearCol).coerceAtLeast(0) else 0
-                val filePath = if (dataCol >= 0) cursor.getString(dataCol) else null
-                val parentDir = filePath?.let { File(it).parentFile }
+                val filePath = if (dataCol >= 0) cursor.getString(dataCol) ?: "" else ""
+                val parentDir = filePath.takeIf { it.isNotBlank() }?.let { File(it).parentFile }
                 val folderPath = parentDir?.absolutePath ?: "Unknown"
                 val folderName = parentDir?.name?.takeIf { it.isNotBlank() } ?: "Music"
                 val genre = genreBySongId[id] ?: "Unknown Genre"
@@ -68,6 +68,7 @@ object MediaStoreScanner {
                         year = year,
                         folderName = folderName,
                         folderPath = folderPath,
+                        filePath = filePath,
                         dateAddedSec = dateAdded,
                         durationMs = duration,
                         contentUri = ContentUris.withAppendedId(collection, id),

@@ -1,7 +1,9 @@
 package com.pranav.auramusic.data
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 
+@Immutable
 data class Song(
     val id: Long,
     val title: String,
@@ -11,24 +13,51 @@ data class Song(
     val year: Int,
     val folderName: String,
     val folderPath: String,
+    val filePath: String,
     val dateAddedSec: Long,
     val durationMs: Long,
     val contentUri: Uri,
     val albumArtUri: Uri,
 )
 
+@Immutable
+data class AudioTechInfo(
+    val codec: String,
+    val bitDepth: String?,
+    val bitrateKbps: Int?,
+    val sampleRateKhz: String?,
+) {
+    fun toDisplayString(): String = buildList {
+        add(codec.uppercase())
+        bitDepth?.let { add(it) }
+        bitrateKbps?.takeIf { it > 0 }?.let { add("$it kbps") }
+        sampleRateKhz?.let { add("$it kHz") }
+    }.joinToString("  •  ")
+}
+
+@Immutable
 data class Playlist(
     val id: String,
     val name: String,
     val songIds: List<Long>,
 )
 
+@Immutable
 data class MediaGroup(
     val key: String,
     val title: String,
     val subtitle: String,
     val artUri: Uri?,
     val songCount: Int,
+)
+
+@Immutable
+data class LibraryCounts(
+    val folders: Int = 0,
+    val albums: Int = 0,
+    val artists: Int = 0,
+    val genres: Int = 0,
+    val years: Int = 0,
 )
 
 enum class AppTab(val label: String) {

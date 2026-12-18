@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -51,10 +52,12 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
@@ -68,6 +71,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -81,6 +85,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
@@ -94,12 +99,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -112,19 +121,25 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.Player
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.pranav.auramusic.data.AppTab
+import com.pranav.auramusic.data.AudioTechInfo
 import com.pranav.auramusic.data.GroupType
 import com.pranav.auramusic.data.HomeCollection
 import com.pranav.auramusic.data.HomeDestination
+import com.pranav.auramusic.data.LibraryCounts
 import com.pranav.auramusic.data.MediaGroup
 import com.pranav.auramusic.data.PlaybackOrigin
 import com.pranav.auramusic.data.Playlist
 import com.pranav.auramusic.data.Song
 import com.pranav.auramusic.ui.AuraMusicTheme
 import com.pranav.auramusic.ui.MusicViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -166,6 +181,7 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
     }
 
     val allSongs by vm.allSongs.collectAsState()
+    val libraryCounts by vm.libraryCounts.collectAsState()
     val isLoading by vm.isLoading.collectAsState()
     val ratings by vm.ratings.collectAsState()
     val playCounts by vm.playCounts.collectAsState()
@@ -183,19 +199,23 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
     val isPlayerExpanded by vm.isPlayerExpanded.collectAsState()
     val currentSong by vm.currentSong.collectAsState()
     val currentSongId by vm.currentSongId.collectAsState()
+    val queuePosition by vm.queuePosition.collectAsState()
+    val queueSize by vm.queueSize.collectAsState()
     val isPlaying by vm.isPlaying.collectAsState()
-    val positionMs by vm.positionMs.collectAsState()
-    val durationMs by vm.durationMs.collectAsState()
     val shuffleEnabled by vm.shuffleEnabled.collectAsState()
     val repeatMode by vm.repeatMode.collectAsState()
+    val currentTechInfo by vm.currentTechInfo.collectAsState()
+    val sleepTimerRemainingSec by vm.sleepTimerRemainingSec.collectAsState()
+    val stopAfterCurrentTrack by vm.stopAfterCurrentTrack.collectAsState()
+    val visualizerEnabled by vm.visualizerEnabled.collectAsState()
     val scrollSignal by vm.scrollToCurrentSignal.collectAsState()
 
     var songForPlaylistDialog by remember { mutableStateOf<Song?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showLyricsSheet by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = isPlayerExpanded) {
-        vm.minimizePlayerToOrigin()
-    }
+    BackHandler(enabled = isPlayerExpanded) { vm.minimizePlayerToOrigin() }
     BackHandler(enabled = !isPlayerExpanded && currentTab == AppTab.HOME && homeDestination != HomeDestination.Root) {
         vm.navigateHomeBack()
     }
@@ -242,9 +262,7 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
                                 }
                             )
                         }
-                        currentTab == AppTab.HOME -> {
-                            // Home screen renders its own spacious editorial greeting header
-                        }
+                        currentTab == AppTab.HOME -> Unit
                         else -> {
                             TopAppBar(
                                 title = {
@@ -308,11 +326,7 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
                     }
                 }
             ) { paddingValues ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(paddingValues)
-                ) {
+                Box(modifier = Modifier.fillMaxSize().padding(paddingValues)) {
                     when (currentTab) {
                         AppTab.HOME -> {
                             when (val dest = homeDestination) {
@@ -325,25 +339,17 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
                                         historyCount = historySongs.size,
                                         recentlyPlayed = recentlyPlayedSongs,
                                         playlistsCount = playlists.size,
-                                        foldersCount = remember(allSongs) { allSongs.map { it.folderPath }.distinct().size },
-                                        albumsCount = remember(allSongs) { allSongs.map { it.album }.distinct().size },
-                                        artistsCount = remember(allSongs) { allSongs.map { it.artist }.distinct().size },
-                                        genresCount = remember(allSongs) { allSongs.map { it.genre }.distinct().size },
-                                        yearsCount = remember(allSongs) { allSongs.map { it.year }.distinct().size },
+                                        counts = libraryCounts,
                                         onShuffleAll = {
                                             if (allSongs.isNotEmpty()) {
                                                 vm.playFromList(allSongs, 0, PlaybackOrigin.AllSongs, shuffle = true)
                                             }
                                         },
                                         onPlayRecentSong = { idx ->
-                                            vm.playFromList(
-                                                recentlyPlayedSongs,
-                                                idx,
-                                                PlaybackOrigin.HomeCollectionOrigin(HomeCollection.RECENTLY_PLAYED)
-                                            )
+                                            vm.playFromList(recentlyPlayedSongs, idx, PlaybackOrigin.HomeCollectionOrigin(HomeCollection.RECENTLY_PLAYED))
                                         },
-                                        onOpenCollection = { col -> vm.setHomeDestination(HomeDestination.CollectionSongs(col)) },
-                                        onOpenGroup = { grp -> vm.setHomeDestination(HomeDestination.GroupBrowser(grp)) },
+                                        onOpenCollection = { vm.setHomeDestination(HomeDestination.CollectionSongs(it)) },
+                                        onOpenGroup = { vm.setHomeDestination(HomeDestination.GroupBrowser(it)) },
                                         onOpenPlaylists = {
                                             vm.openPlaylist(null)
                                             vm.selectTab(AppTab.PLAYLISTS)
@@ -381,16 +387,12 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
                                     )
                                 }
                                 is HomeDestination.GroupBrowser -> {
-                                    val groups = remember(dest.groupType, allSongs) {
-                                        vm.groupsFor(dest.groupType, allSongs)
-                                    }
+                                    val groups = remember(dest.groupType, allSongs) { vm.groupsFor(dest.groupType, allSongs) }
                                     GroupBrowserScreen(
                                         groups = groups,
                                         groupType = dest.groupType,
                                         onGroupClick = { group ->
-                                            vm.setHomeDestination(
-                                                HomeDestination.GroupSongs(dest.groupType, group.key, group.title)
-                                            )
+                                            vm.setHomeDestination(HomeDestination.GroupSongs(dest.groupType, group.key, group.title))
                                         }
                                     )
                                 }
@@ -457,15 +459,9 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
                                     ratings = emptyMap(),
                                     playCounts = emptyMap(),
                                     emptyText = "This playlist is empty. Tap the + icon on any song to add it here.",
-                                    onSongClick = { idx ->
-                                        vm.playFromList(playlistSongs, idx, PlaybackOrigin.PlaylistOrigin(activePlaylist.id))
-                                    },
-                                    onPlayAll = {
-                                        vm.playFromList(playlistSongs, 0, PlaybackOrigin.PlaylistOrigin(activePlaylist.id), shuffle = false)
-                                    },
-                                    onShuffleAll = {
-                                        vm.playFromList(playlistSongs, 0, PlaybackOrigin.PlaylistOrigin(activePlaylist.id), shuffle = true)
-                                    },
+                                    onSongClick = { idx -> vm.playFromList(playlistSongs, idx, PlaybackOrigin.PlaylistOrigin(activePlaylist.id)) },
+                                    onPlayAll = { vm.playFromList(playlistSongs, 0, PlaybackOrigin.PlaylistOrigin(activePlaylist.id), shuffle = false) },
+                                    onShuffleAll = { vm.playFromList(playlistSongs, 0, PlaybackOrigin.PlaylistOrigin(activePlaylist.id), shuffle = true) },
                                     onAddToPlaylist = { vm.removeSongFromPlaylist(activePlaylist.id, it.id) },
                                     trailingIconIsRemove = true
                                 )
@@ -477,9 +473,7 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
                                 OutlinedTextField(
                                     value = searchQuery,
                                     onValueChange = { vm.updateSearchQuery(it) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                                     placeholder = { Text("Search title, artist, album, or genre") },
                                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                                     trailingIcon = {
@@ -500,9 +494,7 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
                                     ratings = emptyMap(),
                                     playCounts = emptyMap(),
                                     emptyText = "No matching songs.",
-                                    onSongClick = { idx ->
-                                        vm.playFromList(filteredSearchSongs, idx, PlaybackOrigin.Search(searchQuery))
-                                    },
+                                    onSongClick = { idx -> vm.playFromList(filteredSearchSongs, idx, PlaybackOrigin.Search(searchQuery)) },
                                     onPlayAll = {},
                                     onShuffleAll = {},
                                     onAddToPlaylist = { songForPlaylistDialog = it }
@@ -523,23 +515,57 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
                 PlayerScreen(
                     song = song,
                     rating = ratings[song.id] ?: 0,
+                    queuePosition = queuePosition,
+                    queueSize = queueSize,
+                    techInfo = currentTechInfo,
                     isPlaying = isPlaying,
-                    positionMs = positionMs,
-                    durationMs = durationMs.coerceAtLeast(song.durationMs),
+                    positionFlow = vm.positionMs,
+                    durationFlow = vm.durationMs,
                     shuffleEnabled = shuffleEnabled,
                     repeatMode = repeatMode,
+                    sleepTimerRemainingSec = sleepTimerRemainingSec,
+                    stopAfterCurrentTrack = stopAfterCurrentTrack,
+                    visualizerEnabled = visualizerEnabled,
                     onMinimize = { vm.minimizePlayerToOrigin() },
-                    onRate = { star -> vm.toggleRating(song.id, star) },
+                    onRate = { vm.toggleRating(song.id, it) },
                     onPlayPause = { vm.togglePlayPause() },
                     onPrevious = { vm.skipPrevious() },
                     onNext = { vm.skipNext() },
                     onSeek = { vm.seekTo(it) },
                     onToggleShuffle = { vm.toggleShuffle() },
                     onCycleRepeat = { vm.cycleRepeatMode() },
-                    onAddToPlaylist = { songForPlaylistDialog = song }
+                    onAddToPlaylist = { songForPlaylistDialog = song },
+                    onOpenSleepTimer = { showSleepTimerSheet = true },
+                    onOpenLyrics = { showLyricsSheet = true },
+                    onOpenAlbum = { vm.openAlbumForCurrentSong() },
+                    onToggleVisualizer = { vm.toggleVisualizer() }
                 )
             }
         }
+    }
+
+    if (showSleepTimerSheet) {
+        SleepTimerSheet(
+            remainingSec = sleepTimerRemainingSec,
+            stopAfterCurrent = stopAfterCurrentTrack,
+            onDismiss = { showSleepTimerSheet = false },
+            onSelectMinutes = { mins ->
+                vm.setSleepTimerMinutes(mins)
+                showSleepTimerSheet = false
+            },
+            onStopAfterCurrent = {
+                vm.setStopAfterCurrentTrack(true)
+                showSleepTimerSheet = false
+            }
+        )
+    }
+
+    if (showLyricsSheet && currentSong != null) {
+        LyricsSheet(
+            song = currentSong!!,
+            loadLyrics = { vm.loadLyrics(it) },
+            onDismiss = { showLyricsSheet = false }
+        )
     }
 
     if (showCreatePlaylistDialog) {
@@ -572,28 +598,15 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
 @Composable
 private fun PermissionScreen(onGrant: () -> Unit) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(32.dp),
+        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = Icons.Rounded.MusicNote,
-            contentDescription = null,
-            modifier = Modifier.size(64.dp),
-            tint = MaterialTheme.colorScheme.primary
-        )
+        Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(16.dp))
         Text("Aura Music", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        Text(
-            text = "Allow audio access to scan and play your offline music library.",
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Text("Allow audio access to scan and play your offline music library.", style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
         Button(onClick = onGrant) { Text("Allow Music Access") }
     }
@@ -608,11 +621,7 @@ private fun HomeDashboardScreen(
     historyCount: Int,
     recentlyPlayed: List<Song>,
     playlistsCount: Int,
-    foldersCount: Int,
-    albumsCount: Int,
-    artistsCount: Int,
-    genresCount: Int,
-    yearsCount: Int,
+    counts: LibraryCounts,
     onShuffleAll: () -> Unit,
     onPlayRecentSong: (Int) -> Unit,
     onOpenCollection: (HomeCollection) -> Unit,
@@ -627,39 +636,17 @@ private fun HomeDashboardScreen(
             else -> "Late night vibes"
         }
     }
-
     val cs = MaterialTheme.colorScheme
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-            .padding(top = 12.dp, bottom = 24.dp)
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 24.dp)
     ) {
-        // Editorial Greeting Header + Quick Shuffle Pill
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = greeting,
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = cs.onBackground
-                )
-                Text(
-                    text = "$allSongsCount offline songs ready",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurfaceVariant
-                )
+                Text(greeting, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = cs.onBackground)
+                Text("$allSongsCount offline songs ready", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
             }
-            FilledTonalButton(
-                onClick = onShuffleAll,
-                shape = RoundedCornerShape(24.dp)
-            ) {
+            FilledTonalButton(onClick = onShuffleAll, shape = RoundedCornerShape(24.dp)) {
                 Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Shuffle")
@@ -668,7 +655,6 @@ private fun HomeDashboardScreen(
 
         Spacer(Modifier.height(18.dp))
 
-        // Featured Hero Banner Tile: Recently Added (1 wide card so the 10 tiles below form a clean 2x5 grid!)
         Card(
             onClick = { onOpenCollection(HomeCollection.RECENTLY_ADDED) },
             modifier = Modifier.fillMaxWidth(),
@@ -676,149 +662,62 @@ private fun HomeDashboardScreen(
             colors = CardDefaults.cardColors(containerColor = cs.primaryContainer)
         ) {
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                cs.primaryContainer,
-                                cs.tertiaryContainer.copy(alpha = 0.85f)
-                            )
-                        )
-                    )
+                modifier = Modifier.fillMaxWidth()
+                    .background(Brush.horizontalGradient(listOf(cs.primaryContainer, cs.tertiaryContainer.copy(alpha = 0.85f))))
                     .padding(horizontal = 20.dp, vertical = 18.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        modifier = Modifier.size(52.dp),
-                        shape = CircleShape,
-                        color = cs.primary.copy(alpha = 0.16f)
-                    ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(modifier = Modifier.size(52.dp), shape = CircleShape, color = cs.primary.copy(alpha = 0.16f)) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.LibraryAdd,
-                                contentDescription = null,
-                                tint = cs.primary,
-                                modifier = Modifier.size(26.dp)
-                            )
+                            Icon(Icons.Rounded.LibraryAdd, contentDescription = null, tint = cs.primary, modifier = Modifier.size(26.dp))
                         }
                     }
                     Spacer(Modifier.width(16.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Recently Added",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = cs.onPrimaryContainer
-                        )
-                        Text(
-                            text = "$recentlyAddedCount tracks • Newest first",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onPrimaryContainer.copy(alpha = 0.8f)
-                        )
+                        Text("Recently Added", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = cs.onPrimaryContainer)
+                        Text("$recentlyAddedCount tracks • Newest first", style = MaterialTheme.typography.bodySmall, color = cs.onPrimaryContainer.copy(alpha = 0.8f))
                     }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = cs.onPrimaryContainer.copy(alpha = 0.7f)
-                    )
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = cs.onPrimaryContainer.copy(alpha = 0.7f))
                 }
             }
         }
 
-        // Jump Back In horizontal strip when user has listening history
         if (recentlyPlayed.isNotEmpty()) {
             Spacer(Modifier.height(20.dp))
-            Text(
-                text = "Jump back in",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = cs.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 10.dp)
-            )
+            Text("Jump back in", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = cs.onSurfaceVariant, modifier = Modifier.padding(bottom = 10.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                itemsIndexed(recentlyPlayed.take(10), key = { _, s -> s.id }) { idx, song ->
-                    Column(
-                        modifier = Modifier
-                            .width(104.dp)
-                            .clickable { onPlayRecentSong(idx) }
-                    ) {
-                        AlbumArtThumbnail(
-                            uri = song.albumArtUri,
-                            modifier = Modifier
-                                .size(104.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                        )
+                itemsIndexed(recentlyPlayed.take(10), key = { _, s -> s.id }, contentType = { _, _ -> "recent" }) { idx, song ->
+                    Column(modifier = Modifier.width(104.dp).clickable { onPlayRecentSong(idx) }) {
+                        AlbumArtThumbnail(uri = song.albumArtUri, sizePx = 256, modifier = Modifier.size(104.dp).clip(RoundedCornerShape(16.dp)))
                         Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = song.title,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = cs.onBackground
-                        )
-                        Text(
-                            text = song.artist,
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = cs.onSurfaceVariant
-                        )
+                        Text(song.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = cs.onBackground)
+                        Text(song.artist, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = cs.onSurfaceVariant)
                     }
                 }
             }
         }
 
         Spacer(Modifier.height(22.dp))
-        Text(
-            text = "Your Library",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = cs.onSurfaceVariant,
-            modifier = Modifier.padding(bottom = 12.dp)
-        )
+        Text("Your Library", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = cs.onSurfaceVariant, modifier = Modifier.padding(bottom = 12.dp))
 
-        // Clean symmetric 2 x 5 tile grid (remaining 10 requested tiles!)
         val rows = listOf(
-            HomeTileData("Ratings", "$ratedCount rated", Icons.Rounded.Star, cs.tertiaryContainer, cs.onTertiaryContainer, cs.tertiary) {
-                onOpenCollection(HomeCollection.RATINGS)
-            } to HomeTileData("Most Played", "$mostPlayedCount tracks", Icons.Rounded.TrendingUp, cs.secondaryContainer, cs.onSecondaryContainer, cs.secondary) {
-                onOpenCollection(HomeCollection.MOST_PLAYED)
-            },
-            HomeTileData("History", "$historyCount played", Icons.Rounded.History, cs.surfaceContainerHigh, cs.onSurface, cs.primary) {
-                onOpenCollection(HomeCollection.HISTORY)
-            } to HomeTileData("Recently Played", "${recentlyPlayed.size} songs", Icons.Rounded.Schedule, cs.primaryContainer.copy(alpha = 0.78f), cs.onPrimaryContainer, cs.primary) {
-                onOpenCollection(HomeCollection.RECENTLY_PLAYED)
-            },
-            HomeTileData("Playlists", "$playlistsCount lists", Icons.AutoMirrored.Rounded.QueueMusic, cs.secondaryContainer.copy(alpha = 0.85f), cs.onSecondaryContainer, cs.secondary) {
-                onOpenPlaylists()
-            } to HomeTileData("Folders", "$foldersCount folders", Icons.Rounded.Folder, cs.tertiaryContainer.copy(alpha = 0.8f), cs.onTertiaryContainer, cs.tertiary) {
-                onOpenGroup(GroupType.FOLDERS)
-            },
-            HomeTileData("Albums", "$albumsCount albums", Icons.Rounded.Album, cs.primaryContainer.copy(alpha = 0.65f), cs.onPrimaryContainer, cs.primary) {
-                onOpenGroup(GroupType.ALBUMS)
-            } to HomeTileData("Artists", "$artistsCount artists", Icons.Rounded.Person, cs.surfaceContainerHigh, cs.onSurface, cs.secondary) {
-                onOpenGroup(GroupType.ARTISTS)
-            },
-            HomeTileData("Genres", "$genresCount genres", Icons.Rounded.Category, cs.tertiaryContainer.copy(alpha = 0.7f), cs.onTertiaryContainer, cs.tertiary) {
-                onOpenGroup(GroupType.GENRES)
-            } to HomeTileData("Years", "$yearsCount years", Icons.Rounded.CalendarMonth, cs.secondaryContainer.copy(alpha = 0.75f), cs.onSecondaryContainer, cs.secondary) {
-                onOpenGroup(GroupType.YEARS)
-            },
+            HomeTileData("Ratings", "$ratedCount rated", Icons.Rounded.Star, cs.tertiaryContainer, cs.onTertiaryContainer, cs.tertiary) { onOpenCollection(HomeCollection.RATINGS) } to
+                HomeTileData("Most Played", "$mostPlayedCount tracks", Icons.Rounded.TrendingUp, cs.secondaryContainer, cs.onSecondaryContainer, cs.secondary) { onOpenCollection(HomeCollection.MOST_PLAYED) },
+            HomeTileData("History", "$historyCount played", Icons.Rounded.History, cs.surfaceContainerHigh, cs.onSurface, cs.primary) { onOpenCollection(HomeCollection.HISTORY) } to
+                HomeTileData("Recently Played", "${recentlyPlayed.size} songs", Icons.Rounded.Schedule, cs.primaryContainer.copy(alpha = 0.78f), cs.onPrimaryContainer, cs.primary) { onOpenCollection(HomeCollection.RECENTLY_PLAYED) },
+            HomeTileData("Playlists", "$playlistsCount lists", Icons.AutoMirrored.Rounded.QueueMusic, cs.secondaryContainer.copy(alpha = 0.85f), cs.onSecondaryContainer, cs.secondary) { onOpenPlaylists() } to
+                HomeTileData("Folders", "${counts.folders} folders", Icons.Rounded.Folder, cs.tertiaryContainer.copy(alpha = 0.8f), cs.onTertiaryContainer, cs.tertiary) { onOpenGroup(GroupType.FOLDERS) },
+            HomeTileData("Albums", "${counts.albums} albums", Icons.Rounded.Album, cs.primaryContainer.copy(alpha = 0.65f), cs.onPrimaryContainer, cs.primary) { onOpenGroup(GroupType.ALBUMS) } to
+                HomeTileData("Artists", "${counts.artists} artists", Icons.Rounded.Person, cs.surfaceContainerHigh, cs.onSurface, cs.secondary) { onOpenGroup(GroupType.ARTISTS) },
+            HomeTileData("Genres", "${counts.genres} genres", Icons.Rounded.Category, cs.tertiaryContainer.copy(alpha = 0.7f), cs.onTertiaryContainer, cs.tertiary) { onOpenGroup(GroupType.GENRES) } to
+                HomeTileData("Years", "${counts.years} years", Icons.Rounded.CalendarMonth, cs.secondaryContainer.copy(alpha = 0.75f), cs.onSecondaryContainer, cs.secondary) { onOpenGroup(GroupType.YEARS) },
         )
 
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             rows.forEach { (left, right) ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    HomeTileCard(data = left, modifier = Modifier.weight(1f))
-                    HomeTileCard(data = right, modifier = Modifier.weight(1f))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HomeTileCard(left, Modifier.weight(1f))
+                    HomeTileCard(right, Modifier.weight(1f))
                 }
             }
         }
@@ -843,81 +742,39 @@ private fun HomeTileCard(data: HomeTileData, modifier: Modifier = Modifier) {
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = data.containerColor)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Surface(
-                modifier = Modifier.size(36.dp),
-                shape = CircleShape,
-                color = data.iconTint.copy(alpha = 0.14f)
-            ) {
+        Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
+            Surface(modifier = Modifier.size(36.dp), shape = CircleShape, color = data.iconTint.copy(alpha = 0.14f)) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = data.icon,
-                        contentDescription = null,
-                        tint = data.iconTint,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Icon(data.icon, contentDescription = null, tint = data.iconTint, modifier = Modifier.size(20.dp))
                 }
             }
             Column {
-                Text(
-                    text = data.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = data.contentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = data.subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = data.contentColor.copy(alpha = 0.72f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Text(data.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = data.contentColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(data.subtitle, style = MaterialTheme.typography.labelSmall, color = data.contentColor.copy(alpha = 0.72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
 }
 
 @Composable
-private fun GroupBrowserScreen(
-    groups: List<MediaGroup>,
-    groupType: GroupType,
-    onGroupClick: (MediaGroup) -> Unit,
-) {
+private fun GroupBrowserScreen(groups: List<MediaGroup>, groupType: GroupType, onGroupClick: (MediaGroup) -> Unit) {
     if (groups.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-            Text(
-                text = "No ${groupType.title.lowercase()} found.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text("No ${groupType.title.lowercase()} found.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-        itemsIndexed(groups, key = { _, g -> g.key }) { _, group ->
+        itemsIndexed(groups, key = { _, g -> g.key }, contentType = { _, _ -> "group" }) { _, group ->
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onGroupClick(group) }
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().clickable { onGroupClick(group) }.padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (groupType == GroupType.FOLDERS || groupType == GroupType.GENRES || groupType == GroupType.YEARS) {
-                    Surface(
-                        modifier = Modifier.size(48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer
-                    ) {
+                    Surface(modifier = Modifier.size(48.dp), shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = when (groupType) {
+                                when (groupType) {
                                     GroupType.FOLDERS -> Icons.Rounded.Folder
                                     GroupType.GENRES -> Icons.Rounded.Category
                                     else -> Icons.Rounded.CalendarMonth
@@ -928,35 +785,14 @@ private fun GroupBrowserScreen(
                         }
                     }
                 } else {
-                    AlbumArtThumbnail(
-                        uri = group.artUri ?: Uri.EMPTY,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                    )
+                    AlbumArtThumbnail(uri = group.artUri ?: Uri.EMPTY, sizePx = 128, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)))
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = group.title,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = group.subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Text(group.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(group.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -985,12 +821,10 @@ private fun SongListScreen(
             if (idx >= 0) {
                 val targetIndex = if (showQuickActions) idx + 1 else idx
                 val visibleItems = listState.layoutInfo.visibleItemsInfo
-                val alreadyVisible = visibleItems.any { it.index == targetIndex } &&
-                    visibleItems.lastOrNull()?.index != targetIndex
+                val alreadyVisible = visibleItems.any { it.index == targetIndex } && visibleItems.lastOrNull()?.index != targetIndex
                 if (!alreadyVisible) {
                     val viewportHeight = listState.layoutInfo.viewportSize.height
-                    val centerOffset = -(viewportHeight / 3)
-                    listState.scrollToItem(targetIndex, centerOffset.coerceAtMost(0))
+                    listState.scrollToItem(targetIndex, -(viewportHeight / 3).coerceAtLeast(0))
                 }
             }
         }
@@ -998,29 +832,15 @@ private fun SongListScreen(
 
     if (songs.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-            Text(
-                text = emptyText,
-                style = MaterialTheme.typography.bodyLarge,
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text(emptyText, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 16.dp)
-    ) {
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         if (showQuickActions) {
-            item(key = "quick_actions") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
+            item(key = "quick_actions", contentType = "header") {
+                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(onClick = onPlayAll, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
@@ -1034,7 +854,7 @@ private fun SongListScreen(
                 }
             }
         }
-        itemsIndexed(items = songs, key = { index, song -> "${song.id}_$index" }) { index, song ->
+        itemsIndexed(items = songs, key = { index, song -> "${song.id}_$index" }, contentType = { _, _ -> "song" }) { index, song ->
             SongRow(
                 song = song,
                 isCurrent = song.id == currentSongId,
@@ -1058,102 +878,45 @@ private fun SongRow(
     onClick: () -> Unit,
     onAction: () -> Unit,
 ) {
-    val bgColor = if (isCurrent) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-    } else Color.Transparent
+    val bgColor = if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else Color.Transparent
     val titleColor = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
     val subtitleColor = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(bgColor)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().background(bgColor).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AlbumArtThumbnail(
-            uri = song.albumArtUri,
-            modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(10.dp))
-        )
+        AlbumArtThumbnail(uri = song.albumArtUri, sizePx = 128, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = song.title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                color = titleColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Text(song.title, style = MaterialTheme.typography.bodyLarge, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal, color = titleColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val subtitle = buildString {
-                if (starRating > 0) {
-                    append("★".repeat(starRating))
-                    append("☆".repeat(5 - starRating))
-                    append("  •  ")
-                }
-                if (playCount > 0) {
-                    append("$playCount plays  •  ")
-                }
+                if (starRating > 0) { append("★".repeat(starRating)); append("☆".repeat(5 - starRating)); append("  •  ") }
+                if (playCount > 0) append("$playCount plays  •  ")
                 append(song.artist)
             }
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = subtitleColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = subtitleColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         IconButton(onClick = onAction) {
-            Icon(
-                imageVector = if (trailingIconIsRemove) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.PlaylistAdd,
-                contentDescription = if (trailingIconIsRemove) "Remove" else "Add to playlist",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Icon(if (trailingIconIsRemove) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = if (trailingIconIsRemove) "Remove" else "Add to playlist", tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
 @Composable
-private fun PlaylistsHomeScreen(
-    playlists: List<Playlist>,
-    onOpenPlaylist: (Playlist) -> Unit,
-    onDeletePlaylist: (Playlist) -> Unit,
-) {
+private fun PlaylistsHomeScreen(playlists: List<Playlist>, onOpenPlaylist: (Playlist) -> Unit, onDeletePlaylist: (Playlist) -> Unit) {
     if (playlists.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-            Text(
-                text = "No playlists yet. Tap + to create your first playlist.",
-                style = MaterialTheme.typography.bodyLarge,
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text("No playlists yet. Tap + to create your first playlist.", style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
         itemsIndexed(playlists, key = { _, p -> p.id }) { _, playlist ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenPlaylist(playlist) }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    modifier = Modifier.size(48.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer
-                ) {
+            Row(modifier = Modifier.fillMaxWidth().clickable { onOpenPlaylist(playlist) }.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(modifier = Modifier.size(48.dp), shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
+                        Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
                     }
                 }
                 Spacer(Modifier.width(12.dp))
@@ -1170,32 +933,10 @@ private fun PlaylistsHomeScreen(
 }
 
 @Composable
-private fun MiniPlayerBar(
-    song: Song,
-    isPlaying: Boolean,
-    onExpand: () -> Unit,
-    onPlayPause: () -> Unit,
-    onNext: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onExpand),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 2.dp
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AlbumArtThumbnail(
-                uri = song.albumArtUri,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(8.dp))
-            )
+private fun MiniPlayerBar(song: Song, isPlaying: Boolean, onExpand: () -> Unit, onPlayPause: () -> Unit, onNext: () -> Unit) {
+    Surface(modifier = Modifier.fillMaxWidth().clickable(onClick = onExpand), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 2.dp) {
+        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            AlbumArtThumbnail(uri = song.albumArtUri, sizePx = 112, modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(song.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1215,11 +956,17 @@ private fun MiniPlayerBar(
 private fun PlayerScreen(
     song: Song,
     rating: Int,
+    queuePosition: Int,
+    queueSize: Int,
+    techInfo: AudioTechInfo?,
     isPlaying: Boolean,
-    positionMs: Long,
-    durationMs: Long,
+    positionFlow: StateFlow<Long>,
+    durationFlow: StateFlow<Long>,
     shuffleEnabled: Boolean,
     repeatMode: Int,
+    sleepTimerRemainingSec: Int,
+    stopAfterCurrentTrack: Boolean,
+    visualizerEnabled: Boolean,
     onMinimize: () -> Unit,
     onRate: (Int) -> Unit,
     onPlayPause: () -> Unit,
@@ -1229,25 +976,28 @@ private fun PlayerScreen(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onAddToPlaylist: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onOpenLyrics: () -> Unit,
+    onOpenAlbum: () -> Unit,
+    onToggleVisualizer: () -> Unit,
 ) {
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    val cs = MaterialTheme.colorScheme
+
+    Surface(modifier = Modifier.fillMaxSize(), color = cs.background) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onMinimize) {
                     Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Minimize", modifier = Modifier.size(30.dp))
                 }
-                Text("Now Playing", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = if (queueSize > 0) "$queuePosition / $queueSize" else "Now Playing",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurfaceVariant
+                )
                 IconButton(onClick = onAddToPlaylist) {
                     Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = "Add to playlist")
                 }
@@ -1255,107 +1005,277 @@ private fun PlayerScreen(
 
             Spacer(Modifier.weight(1f))
 
-            AlbumArtThumbnail(
-                uri = song.albumArtUri,
-                modifier = Modifier
-                    .fillMaxWidth(0.88f)
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(24.dp))
-            )
+            Box(
+                modifier = Modifier.fillMaxWidth(0.84f).aspectRatio(1f).clip(RoundedCornerShape(24.dp)),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                AlbumArtThumbnail(uri = song.albumArtUri, sizePx = 720, modifier = Modifier.fillMaxSize())
+                if (visualizerEnabled) {
+                    AudioVisualizerBars(
+                        isPlaying = isPlaying,
+                        barColor = cs.primary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(110.dp)
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f))))
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    )
+                }
+            }
 
             Spacer(Modifier.weight(1f))
 
             Text(song.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             Spacer(Modifier.height(4.dp))
-            Text("${song.artist}  •  ${song.album}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+            Text("${song.artist}  •  ${song.album}", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(8.dp))
+            Surface(shape = RoundedCornerShape(12.dp), color = cs.surfaceContainerHigh) {
+                Text(
+                    text = techInfo?.toDisplayString() ?: "Reading audio info...",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = cs.primary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.height(10.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                 for (star in 1..5) {
                     val filled = star <= rating
-                    IconButton(onClick = { onRate(star) }) {
+                    IconButton(onClick = { onRate(star) }, modifier = Modifier.size(40.dp)) {
                         Icon(
                             imageVector = if (filled) Icons.Rounded.Star else Icons.Rounded.StarOutline,
                             contentDescription = "Rate $star stars",
-                            modifier = Modifier.size(32.dp),
-                            tint = if (filled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            modifier = Modifier.size(28.dp),
+                            tint = if (filled) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.45f)
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
-
-            val safeDuration = durationMs.coerceAtLeast(1L)
-            Slider(
-                value = positionMs.coerceIn(0L, safeDuration).toFloat(),
-                onValueChange = { onSeek(it.toLong()) },
-                valueRange = 0f..safeDuration.toFloat(),
-                modifier = Modifier.fillMaxWidth()
+            SeekBarSection(
+                positionFlow = positionFlow,
+                durationFlow = durationFlow,
+                fallbackDurationMs = song.durationMs,
+                onSeek = onSeek
             )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(formatDuration(positionMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(formatDuration(durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onCycleRepeat) {
                     Icon(
-                        imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                         contentDescription = "Repeat",
-                        tint = if (repeatMode != Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (repeatMode != Player.REPEAT_MODE_OFF) cs.primary else cs.onSurfaceVariant
                     )
                 }
                 IconButton(onClick = onPrevious, modifier = Modifier.size(52.dp)) {
                     Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(34.dp))
                 }
-                FilledIconButton(onClick = onPlayPause, modifier = Modifier.size(68.dp), shape = CircleShape) {
+                FilledIconButton(onClick = onPlayPause, modifier = Modifier.size(66.dp), shape = CircleShape) {
                     Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = if (isPlaying) "Pause" else "Play", modifier = Modifier.size(36.dp))
                 }
                 IconButton(onClick = onNext, modifier = Modifier.size(52.dp)) {
                     Icon(Icons.Rounded.SkipNext, contentDescription = "Next", modifier = Modifier.size(34.dp))
                 }
                 IconButton(onClick = onToggleShuffle) {
-                    Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = if (shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = if (shuffleEnabled) cs.primary else cs.onSurfaceVariant)
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
+
+            Surface(shape = RoundedCornerShape(22.dp), color = cs.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val timerActive = sleepTimerRemainingSec > 0 || stopAfterCurrentTrack
+                    val timerLabel = when {
+                        stopAfterCurrentTrack -> "Track"
+                        sleepTimerRemainingSec > 0 -> formatDuration(sleepTimerRemainingSec * 1000L)
+                        else -> "Timer"
+                    }
+                    PlayerOptionButton(Icons.AutoMirrored.Rounded.PlaylistAdd, "Playlist", false, onAddToPlaylist)
+                    PlayerOptionButton(Icons.Rounded.Timer, timerLabel, timerActive, onOpenSleepTimer)
+                    PlayerOptionButton(Icons.Rounded.Lyrics, "Lyrics", false, onOpenLyrics)
+                    PlayerOptionButton(Icons.Rounded.Album, "Album", false, onOpenAlbum)
+                    PlayerOptionButton(Icons.Rounded.GraphicEq, "Visual", visualizerEnabled, onToggleVisualizer)
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
         }
     }
 }
 
 @Composable
-private fun AlbumArtThumbnail(uri: Uri, modifier: Modifier = Modifier) {
-    SubcomposeAsyncImage(
-        model = uri,
-        contentDescription = "Album art",
-        contentScale = ContentScale.Crop,
-        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest),
-        error = {
-            Box(
-                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
+private fun SeekBarSection(
+    positionFlow: StateFlow<Long>,
+    durationFlow: StateFlow<Long>,
+    fallbackDurationMs: Long,
+    onSeek: (Long) -> Unit,
+) {
+    val positionMs by positionFlow.collectAsState()
+    val durationMs by durationFlow.collectAsState()
+    val safeDuration = durationMs.coerceAtLeast(fallbackDurationMs).coerceAtLeast(1L)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Slider(
+            value = positionMs.coerceIn(0L, safeDuration).toFloat(),
+            onValueChange = { onSeek(it.toLong()) },
+            valueRange = 0f..safeDuration.toFloat(),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(formatDuration(positionMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(formatDuration(safeDuration), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun PlayerOptionButton(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(21.dp))
+        Spacer(Modifier.height(2.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 1)
+    }
+}
+
+@Composable
+private fun AudioVisualizerBars(isPlaying: Boolean, barColor: Color, modifier: Modifier = Modifier) {
+    var phase by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isPlaying) {
+        while (isPlaying) {
+            phase += 0.28f
+            delay(48)
+        }
+    }
+    Canvas(modifier = modifier) {
+        val barCount = 24
+        val gap = 6f
+        val barWidth = (size.width - gap * (barCount - 1)) / barCount
+        for (i in 0 until barCount) {
+            val amp = if (isPlaying) {
+                val wave = (sin(phase + i * 0.55f) + 1f) * 0.5f
+                val wave2 = (sin(phase * 1.7f - i * 0.35f) + 1f) * 0.5f
+                (0.16f + 0.84f * (wave * 0.6f + wave2 * 0.4f))
+            } else {
+                0.08f
             }
-        },
-        loading = {
-            Box(
-                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+            val barHeight = size.height * amp
+            drawRoundRect(
+                color = barColor.copy(alpha = 0.88f),
+                topLeft = Offset(i * (barWidth + gap), size.height - barHeight),
+                size = Size(barWidth, barHeight),
+                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SleepTimerSheet(
+    remainingSec: Int,
+    stopAfterCurrent: Boolean,
+    onDismiss: () -> Unit,
+    onSelectMinutes: (Int) -> Unit,
+    onStopAfterCurrent: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 28.dp)) {
+            Text("Sleep Timer", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            if (remainingSec > 0) {
+                Text("Stops in ${formatDuration(remainingSec * 1000L)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            } else if (stopAfterCurrent) {
+                Text("Stops after current track", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+            Spacer(Modifier.height(12.dp))
+            listOf(10, 15, 30, 45, 60).forEach { mins ->
+                Row(modifier = Modifier.fillMaxWidth().clickable { onSelectMinutes(mins) }.padding(vertical = 12.dp)) {
+                    Text("$mins minutes", style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth().clickable(onClick = onStopAfterCurrent).padding(vertical = 12.dp)) {
+                Text("End of current track", style = MaterialTheme.typography.bodyLarge)
+            }
+            if (remainingSec > 0 || stopAfterCurrent) {
+                Row(modifier = Modifier.fillMaxWidth().clickable { onSelectMinutes(0) }.padding(vertical = 12.dp)) {
+                    Text("Turn off timer", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+                }
             }
         }
-    )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LyricsSheet(song: Song, loadLyrics: suspend (Song) -> String?, onDismiss: () -> Unit) {
+    var lyrics by remember(song.id) { mutableStateOf<String?>(null) }
+    var loaded by remember(song.id) { mutableStateOf(false) }
+
+    LaunchedEffect(song.id) {
+        lyrics = loadLyrics(song)
+        loaded = true
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 32.dp)) {
+            Text(song.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(song.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(16.dp))
+            if (!loaded) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
+            } else if (lyrics.isNullOrBlank()) {
+                Text(
+                    "No lyrics file found.\n\nPlace a matching .lrc or .txt file next to this song in the same folder to show offline lyrics automatically.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(lyrics!!, style = MaterialTheme.typography.bodyLarge, lineHeight = MaterialTheme.typography.bodyLarge.lineHeight * 1.35f)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumArtThumbnail(uri: Uri, sizePx: Int = 128, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val request = remember(uri, sizePx) {
+        ImageRequest.Builder(context)
+            .data(uri)
+            .size(sizePx)
+            .crossfade(false)
+            .build()
+    }
+    Box(
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f))
+        AsyncImage(
+            model = request,
+            contentDescription = "Album art",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
 }
 
 @Composable
@@ -1371,13 +1291,7 @@ private fun CreatePlaylistDialog(onDismiss: () -> Unit, onCreate: (String) -> Un
 }
 
 @Composable
-private fun AddToPlaylistDialog(
-    song: Song,
-    playlists: List<Playlist>,
-    onDismiss: () -> Unit,
-    onSelectPlaylist: (String) -> Unit,
-    onCreateNew: () -> Unit,
-) {
+private fun AddToPlaylistDialog(song: Song, playlists: List<Playlist>, onDismiss: () -> Unit, onSelectPlaylist: (String) -> Unit, onCreateNew: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add to Playlist") },
@@ -1389,10 +1303,7 @@ private fun AddToPlaylistDialog(
                     Text("No playlists yet. Create one first.")
                 } else {
                     playlists.forEach { pl ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable { onSelectPlaylist(pl.id) }.padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth().clickable { onSelectPlaylist(pl.id) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null)
                             Spacer(Modifier.width(12.dp))
                             Text(pl.name, style = MaterialTheme.typography.bodyLarge)
