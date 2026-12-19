@@ -224,6 +224,7 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
     val homeDestination by vm.homeDestination.collectAsState()
     val openPlaylistId by vm.openPlaylistId.collectAsState()
     val isPlayerExpanded by vm.isPlayerExpanded.collectAsState()
+    val currentSong by vm.currentSong.collectAsState()
     val scope = rememberCoroutineScope()
     val playerProgress = remember { Animatable(0f) }
     var originRevealedForDrag by remember { mutableStateOf(false) }
@@ -241,7 +242,6 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
         }
         if (target == 1f) originRevealedForDrag = false
     }
-    val currentSong by vm.currentSong.collectAsState()
     val currentSongId by vm.currentSongId.collectAsState()
     val queuePosition by vm.queuePosition.collectAsState()
     val queueSize by vm.queueSize.collectAsState()
