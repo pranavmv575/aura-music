@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -130,11 +131,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             genres = songs.map { it.genre }.distinct().size,
             years = songs.map { it.year }.distinct().size,
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryCounts())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryCounts())
 
     val recentlyAddedSongs: StateFlow<List<Song>> = _allSongs.map { songs ->
         songs.sortedByDescending { it.dateAddedSec }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val ratedSongs: StateFlow<List<Song>> = combine(_allSongs, _ratings) { songs, ratingsMap ->
         songs.mapNotNull { song ->
@@ -142,7 +143,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (r in 1..5) song to r else null
         }.sortedWith(compareByDescending<Pair<Song, Int>> { it.second }.thenBy { it.first.title.lowercase() })
             .map { it.first }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val mostPlayedSongs: StateFlow<List<Song>> = combine(_allSongs, _playCounts) { songs, counts ->
         songs.mapNotNull { song ->
@@ -150,17 +151,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (c > 0) song to c else null
         }.sortedWith(compareByDescending<Pair<Song, Int>> { it.second }.thenBy { it.first.title.lowercase() })
             .map { it.first }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val historySongs: StateFlow<List<Song>> = combine(_allSongs, _historyIds) { songs, ids ->
         val map = songs.associateBy { it.id }
         ids.mapNotNull { map[it] }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recentlyPlayedSongs: StateFlow<List<Song>> = combine(_allSongs, _historyIds) { songs, ids ->
         val map = songs.associateBy { it.id }
         ids.distinct().mapNotNull { map[it] }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val filteredSearchSongs: StateFlow<List<Song>> = combine(_allSongs, _searchQuery) { songs, q ->
         val query = q.trim().lowercase()
@@ -171,7 +172,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 it.album.lowercase().contains(query) ||
                 it.genre.lowercase().contains(query)
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -342,34 +343,38 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun minimizePlayerToOrigin() {
-        _isPlayerExpanded.value = false
-        val origin = _playbackOrigin.value
-        if (origin != null) {
-            when (origin) {
-                PlaybackOrigin.AllSongs -> {
-                    _currentTab.value = AppTab.SONGS
-                    _openPlaylistId.value = null
-                }
-                is PlaybackOrigin.PlaylistOrigin -> {
-                    _currentTab.value = AppTab.PLAYLISTS
-                    _openPlaylistId.value = origin.playlistId
-                }
-                is PlaybackOrigin.HomeCollectionOrigin -> {
-                    _currentTab.value = AppTab.HOME
-                    _homeDestination.value = HomeDestination.CollectionSongs(origin.collection)
-                }
-                is PlaybackOrigin.HomeGroupOrigin -> {
-                    _currentTab.value = AppTab.HOME
-                    _homeDestination.value = HomeDestination.GroupSongs(origin.groupType, origin.groupKey, origin.title)
-                }
-                is PlaybackOrigin.Search -> {
-                    _currentTab.value = AppTab.SEARCH
-                    _searchQuery.value = origin.query
-                }
+    fun revealOriginListWithoutClosing() {
+        val origin = _playbackOrigin.value ?: return
+        when (origin) {
+            PlaybackOrigin.AllSongs -> {
+                if (_currentTab.value != AppTab.SONGS) _currentTab.value = AppTab.SONGS
+                _openPlaylistId.value = null
+            }
+            is PlaybackOrigin.PlaylistOrigin -> {
+                if (_currentTab.value != AppTab.PLAYLISTS) _currentTab.value = AppTab.PLAYLISTS
+                if (_openPlaylistId.value != origin.playlistId) _openPlaylistId.value = origin.playlistId
+            }
+            is PlaybackOrigin.HomeCollectionOrigin -> {
+                if (_currentTab.value != AppTab.HOME) _currentTab.value = AppTab.HOME
+                val target = HomeDestination.CollectionSongs(origin.collection)
+                if (_homeDestination.value != target) _homeDestination.value = target
+            }
+            is PlaybackOrigin.HomeGroupOrigin -> {
+                if (_currentTab.value != AppTab.HOME) _currentTab.value = AppTab.HOME
+                val target = HomeDestination.GroupSongs(origin.groupType, origin.groupKey, origin.title)
+                if (_homeDestination.value != target) _homeDestination.value = target
+            }
+            is PlaybackOrigin.Search -> {
+                if (_currentTab.value != AppTab.SEARCH) _currentTab.value = AppTab.SEARCH
+                if (_searchQuery.value != origin.query) _searchQuery.value = origin.query
             }
         }
         _scrollToCurrentSignal.value += 1
+    }
+
+    fun minimizePlayerToOrigin() {
+        _isPlayerExpanded.value = false
+        revealOriginListWithoutClosing()
     }
 
     fun groupsFor(groupType: GroupType, songs: List<Song>): List<MediaGroup> = when (groupType) {

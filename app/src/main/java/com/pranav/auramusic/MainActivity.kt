@@ -11,9 +11,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -97,20 +99,24 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -121,7 +127,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.Player
+import coil.Coil
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import com.pranav.auramusic.data.AppTab
 import com.pranav.auramusic.data.AudioTechInfo
@@ -135,7 +145,7 @@ import com.pranav.auramusic.data.Playlist
 import com.pranav.auramusic.data.Song
 import com.pranav.auramusic.ui.AuraMusicTheme
 import com.pranav.auramusic.ui.MusicViewModel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Calendar
 import java.util.Locale
@@ -144,6 +154,23 @@ import kotlin.math.sin
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Coil.setImageLoader {
+            ImageLoader.Builder(applicationContext)
+                .allowRgb565(true)
+                .crossfade(false)
+                .memoryCache {
+                    MemoryCache.Builder(applicationContext)
+                        .maxSizePercent(0.25)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(applicationContext.cacheDir.resolve("album_art_cache"))
+                        .maxSizeBytes(64L * 1024L * 1024L)
+                        .build()
+                }
+                .build()
+        }
         enableEdgeToEdge()
         setContent {
             AuraMusicTheme {
@@ -197,6 +224,23 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
     val homeDestination by vm.homeDestination.collectAsState()
     val openPlaylistId by vm.openPlaylistId.collectAsState()
     val isPlayerExpanded by vm.isPlayerExpanded.collectAsState()
+    val scope = rememberCoroutineScope()
+    val playerProgress = remember { Animatable(0f) }
+    var originRevealedForDrag by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isPlayerExpanded, currentSong != null) {
+        val target = if (isPlayerExpanded && currentSong != null) 1f else 0f
+        if (playerProgress.targetValue != target) {
+            playerProgress.animateTo(
+                targetValue = target,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+        if (target == 1f) originRevealedForDrag = false
+    }
     val currentSong by vm.currentSong.collectAsState()
     val currentSongId by vm.currentSongId.collectAsState()
     val queuePosition by vm.queuePosition.collectAsState()
@@ -223,7 +267,8 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
         vm.openPlaylist(null)
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val containerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         if (!hasPermission) {
             PermissionScreen(onGrant = { permissionLauncher.launch(audioPermission) })
         } else {
@@ -293,7 +338,29 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
                             MiniPlayerBar(
                                 song = song,
                                 isPlaying = isPlaying,
-                                onExpand = { vm.expandPlayer() },
+                                onExpand = {
+                                    vm.expandPlayer()
+                                },
+                                onDragUpDelta = { dragAmountPx ->
+                                    if (currentSong != null) {
+                                        val delta = (-dragAmountPx / containerHeightPx)
+                                        val next = (playerProgress.value + delta).coerceIn(0f, 1f)
+                                        scope.launch { playerProgress.snapTo(next) }
+                                    }
+                                },
+                                onDragUpEnd = { velocityY ->
+                                    val shouldExpand = playerProgress.value > 0.18f || velocityY < -900f
+                                    if (shouldExpand) {
+                                        vm.expandPlayer()
+                                    } else {
+                                        scope.launch {
+                                            playerProgress.animateTo(
+                                                0f,
+                                                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                                            )
+                                        }
+                                    }
+                                },
                                 onPlayPause = { vm.togglePlayPause() },
                                 onNext = { vm.skipNext() }
                             )
@@ -506,40 +573,98 @@ private fun AuraMusicApp(vm: MusicViewModel = viewModel()) {
             }
         }
 
-        AnimatedVisibility(
-            visible = isPlayerExpanded && currentSong != null,
-            enter = slideInVertically(initialOffsetY = { it }),
-            exit = slideOutVertically(targetOffsetY = { it })
-        ) {
+        if (currentSong != null && (isPlayerExpanded || playerProgress.value > 0.001f)) {
             currentSong?.let { song ->
-                PlayerScreen(
-                    song = song,
-                    rating = ratings[song.id] ?: 0,
-                    queuePosition = queuePosition,
-                    queueSize = queueSize,
-                    techInfo = currentTechInfo,
-                    isPlaying = isPlaying,
-                    positionFlow = vm.positionMs,
-                    durationFlow = vm.durationMs,
-                    shuffleEnabled = shuffleEnabled,
-                    repeatMode = repeatMode,
-                    sleepTimerRemainingSec = sleepTimerRemainingSec,
-                    stopAfterCurrentTrack = stopAfterCurrentTrack,
-                    visualizerEnabled = visualizerEnabled,
-                    onMinimize = { vm.minimizePlayerToOrigin() },
-                    onRate = { vm.toggleRating(song.id, it) },
-                    onPlayPause = { vm.togglePlayPause() },
-                    onPrevious = { vm.skipPrevious() },
-                    onNext = { vm.skipNext() },
-                    onSeek = { vm.seekTo(it) },
-                    onToggleShuffle = { vm.toggleShuffle() },
-                    onCycleRepeat = { vm.cycleRepeatMode() },
-                    onAddToPlaylist = { songForPlaylistDialog = song },
-                    onOpenSleepTimer = { showSleepTimerSheet = true },
-                    onOpenLyrics = { showLyricsSheet = true },
-                    onOpenAlbum = { vm.openAlbumForCurrentSong() },
-                    onToggleVisualizer = { vm.toggleVisualizer() }
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationY = containerHeightPx * (1f - playerProgress.value)
+                        }
+                        .pointerInput(containerHeightPx) {
+                            var velocityTracker = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    velocityTracker = 0f
+                                    if (!originRevealedForDrag) {
+                                        originRevealedForDrag = true
+                                        vm.revealOriginListWithoutClosing()
+                                    }
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    if (dragAmount != 0f) {
+                                        velocityTracker = dragAmount
+                                        val delta = -dragAmount / containerHeightPx
+                                        val next = (playerProgress.value + delta).coerceIn(0f, 1f)
+                                        if (next < 1f || dragAmount > 0f) {
+                                            change.consume()
+                                            scope.launch { playerProgress.snapTo(next) }
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    val shouldCollapse = playerProgress.value < 0.78f || velocityTracker > 14f
+                                    if (shouldCollapse) {
+                                        originRevealedForDrag = false
+                                        vm.minimizePlayerToOrigin()
+                                        scope.launch {
+                                            playerProgress.animateTo(
+                                                0f,
+                                                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+                                            )
+                                        }
+                                    } else {
+                                        scope.launch {
+                                            playerProgress.animateTo(
+                                                1f,
+                                                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                                            )
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch {
+                                        playerProgress.animateTo(
+                                            if (isPlayerExpanded) 1f else 0f,
+                                            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                ) {
+                    PlayerScreen(
+                        song = song,
+                        rating = ratings[song.id] ?: 0,
+                        queuePosition = queuePosition,
+                        queueSize = queueSize,
+                        techInfo = currentTechInfo,
+                        isPlaying = isPlaying,
+                        positionFlow = vm.positionMs,
+                        durationFlow = vm.durationMs,
+                        shuffleEnabled = shuffleEnabled,
+                        repeatMode = repeatMode,
+                        sleepTimerRemainingSec = sleepTimerRemainingSec,
+                        stopAfterCurrentTrack = stopAfterCurrentTrack,
+                        visualizerEnabled = visualizerEnabled,
+                        onMinimize = {
+                            originRevealedForDrag = false
+                            vm.minimizePlayerToOrigin()
+                        },
+                        onRate = { vm.toggleRating(song.id, it) },
+                        onPlayPause = { vm.togglePlayPause() },
+                        onPrevious = { vm.skipPrevious() },
+                        onNext = { vm.skipNext() },
+                        onSeek = { vm.seekTo(it) },
+                        onToggleShuffle = { vm.toggleShuffle() },
+                        onCycleRepeat = { vm.cycleRepeatMode() },
+                        onAddToPlaylist = { songForPlaylistDialog = song },
+                        onOpenSleepTimer = { showSleepTimerSheet = true },
+                        onOpenLyrics = { showLyricsSheet = true },
+                        onOpenAlbum = { vm.openAlbumForCurrentSong() },
+                        onToggleVisualizer = { vm.toggleVisualizer() }
+                    )
+                }
             }
         }
     }
@@ -933,8 +1058,37 @@ private fun PlaylistsHomeScreen(playlists: List<Playlist>, onOpenPlaylist: (Play
 }
 
 @Composable
-private fun MiniPlayerBar(song: Song, isPlaying: Boolean, onExpand: () -> Unit, onPlayPause: () -> Unit, onNext: () -> Unit) {
-    Surface(modifier = Modifier.fillMaxWidth().clickable(onClick = onExpand), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 2.dp) {
+private fun MiniPlayerBar(
+    song: Song,
+    isPlaying: Boolean,
+    onExpand: () -> Unit,
+    onDragUpDelta: (Float) -> Unit,
+    onDragUpEnd: (Float) -> Unit,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(Unit) {
+                var lastDelta = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { lastDelta = 0f },
+                    onVerticalDrag = { change, dragAmount ->
+                        if (dragAmount < 0f || lastDelta < 0f) {
+                            change.consume()
+                            lastDelta = dragAmount
+                            onDragUpDelta(dragAmount)
+                        }
+                    },
+                    onDragEnd = { onDragUpEnd(lastDelta * 60f) },
+                    onDragCancel = { onDragUpEnd(0f) }
+                )
+            }
+            .clickable(onClick = onExpand),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 2.dp
+    ) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             AlbumArtThumbnail(uri = song.albumArtUri, sizePx = 112, modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
             Spacer(Modifier.width(12.dp))
@@ -988,6 +1142,14 @@ private fun PlayerScreen(
             modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            Box(
+                modifier = Modifier
+                    .padding(top = 4.dp, bottom = 2.dp)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(cs.onSurfaceVariant.copy(alpha = 0.35f))
+            )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onMinimize) {
                     Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Minimize", modifier = Modifier.size(30.dp))
@@ -1158,9 +1320,15 @@ private fun PlayerOptionButton(icon: ImageVector, label: String, active: Boolean
 private fun AudioVisualizerBars(isPlaying: Boolean, barColor: Color, modifier: Modifier = Modifier) {
     var phase by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(isPlaying) {
+        var lastNanos = 0L
         while (isPlaying) {
-            phase += 0.28f
-            delay(48)
+            withFrameNanos { frameNanos ->
+                if (lastNanos != 0L) {
+                    val dt = (frameNanos - lastNanos) / 1_000_000_000f
+                    phase += dt * 5.2f
+                }
+                lastNanos = frameNanos
+            }
         }
     }
     Canvas(modifier = modifier) {
